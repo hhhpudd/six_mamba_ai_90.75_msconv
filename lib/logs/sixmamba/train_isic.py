@@ -81,7 +81,7 @@ def train(train_loader, model, optimizer, epoch, best_loss, radiuslist, widthlis
 
 
         #loss = 0.15*loss2+0.15*loss3+0.7*loss4      # right  left  middle
-        loss = 0.4 * loss1 + 0.3 * loss4 + 0.2 * loss2 + 0.1 * loss3
+        loss = 0.40 * loss1 + 0.3 * loss4 + 0.2 * loss2 + 0.1 * loss3
 #        loss = 0.15*loss2+0.15*loss3+0.5*loss4+0.1*loss5+0.1*loss6      # right  left  middle
         # ---- backward ----
         loss.backward() 

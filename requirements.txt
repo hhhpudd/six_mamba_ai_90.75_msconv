@@ -1,0 +1,36 @@
+# ═══════════════════════════════════════════════════════════════════════
+# SixMamba 项目 — 环境依赖 (Python 3.8)
+# ═══════════════════════════════════════════════════════════════════════
+# 安装命令：
+#   pip install torch torchvision --extra-index-url https://download.pytorch.org/whl/cu118
+#   pip install -r requirements.txt
+#
+# CUDA 版本：建议 11.8（与 mamba-ssm 兼容最好）
+# ═══════════════════════════════════════════════════════════════════════
+
+# ─── 核心必装（不装跑不了） ───
+torch>=1.13.0               # PyTorch 深度学习框架
+torchvision>=0.14.0         # torchvision（ResNet预训练、transforms等）
+numpy                       # 数值计算
+timm>=0.9.0                 # PyTorch Image Models（VisionTransformer、DropPath等）
+einops                      # 张量重排（rearrange、repeat）
+opencv-python               # cv2（数据预处理、图像读写）
+Pillow                      # PIL（图像加载）
+matplotlib                  # 绘图（训练曲线查看）
+kornia>=0.6.0               # 可微图像变换（rotate、warp_affine，用于沙漏掩码）
+imageio                     # 保存预测结果图片
+
+# ═══ mamba-ssm（最关键的包，必需）═══
+# 这是 Mamba 状态空间模型的核心实现
+# models_mamba.py 中: from mamba_ssm.modules.mamba_simple import Mamba
+# sixmambaV.py 中:   from mamba_ssm import Mamba
+# ⚠️ 安装前需要：CUDA 11.6+、PyTorch 1.13+
+# ⚠️ 安装命令：pip install mamba-ssm
+mamba-ssm
+
+# ─── 数据增强（推荐装） ───
+albumentations              # 数据增强（在 dataloader.py 中使用）
+
+# ─── 可选（不装不影响训练）───
+# ptflops                    # 模型 FLOPs 统计（train_isic.py 导入，但仅用于打印信息）
+# thop                       # 模型参数量统计（train_isic.py 导入，但仅用于打印信息）

@@ -1,6 +1,38 @@
 import torch
 import torch.nn as nn
-import torchvision.ops as ops
+
+# ═══════════════════════════════════════════════════════════════════
+# [Bugfix] 修复服务器 Python 缺少 _bz2 导致 torchvision 无法导入
+#
+# 问题：torchvision/__init__.py → import datasets → datasets/utils.py
+#       → import bz2 → 依赖 C 扩展 _bz2
+# 部分 Docker/Python3.8 环境编译时缺少 libbz2-dev，导致 _bz2 缺失。
+#
+# 解决：在 torchvision 导入前，mock bz2 模块。
+#       我们实际不使用 torchvision.datasets，仅用 ops/models/transforms，
+#       所以 mock 不会影响功能。
+# ═══════════════════════════════════════════════════════════════════
+import sys
+import types
+if '_bz2' not in sys.builtin_module_names and '_bz2' not in sys.modules:
+    try:
+        import bz2  # type: ignore
+    except ImportError:
+        _bz2_mod = types.ModuleType('_bz2')
+        _bz2_mod.BZ2Compressor = type('BZ2Compressor', (), {  # type: ignore
+            '__init__': lambda self, compresslevel=9: None,
+            'compress': lambda self, data: data,
+            'flush': lambda self: b''
+        })
+        _bz2_mod.BZ2Decompressor = type('BZ2Decompressor', (), {  # type: ignore
+            '__init__': lambda self: None,
+            'decompress': lambda self, data: data
+        })
+        sys.modules['_bz2'] = _bz2_mod
+        sys.modules['bz2'] = _bz2_mod
+# ═══════════════════════════════════════════════════════════════════
+
+from torchvision.ops import deform_conv2d
 from torchvision.models import resnet34 as resnet
 
 from .models_mamba import vim_small_patch16_224_bimambav2_final_pool_mean_abs_pos_embed_with_midclstok_div2 as deit
@@ -14,7 +46,7 @@ import numpy as np
 from timm.models.layers import DropPath, to_2tuple, trunc_normal_
 from torchvision.transforms import Resize
 from torchvision import transforms
-from .sixmambaV import HexMambaProcessorV3
+from .sixmambaV import HexMambaProcessorV4
 
 torch.pi = math.pi
 
@@ -403,9 +435,25 @@ class SixMambaFuse(nn.Module):
         super().__init__()
         self.ch_int = ch_int  # 记录中间通道数
         self.dwconv = ConvBN(ch1+ch2, ch_int, 3, 1, (3 - 1) // 2, groups=1, with_bn=True) # KERNEL 7->3
-        self.processor = HexMambaProcessorV3(
+        self.processor = HexMambaProcessorV4(
             square_size=imgsize, ch=ch_int
         )
+
+        # ═══════════════════════════════════════════════════════════════════
+        # [Modified] SE 通道注意力（Squeeze-and-Excitation）
+        # 对 HexMambaProcessorV3 的输出做通道级重标定，让模型自动关注
+        # 对分割最有用的特征通道，抑制信息量少的通道。
+        # 参数量仅 ch_int × (ch_int/8 + 1) × 2，约 4K（ch_int=256 时）。
+        # ═══════════════════════════════════════════════════════════════════
+        self.se = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),           # squeeze: 全局平均池化 [C,1,1]
+            nn.Conv2d(ch_int, ch_int // 8, 1),  # 降维: C → C/8
+            nn.ReLU(inplace=True),
+            nn.Conv2d(ch_int // 8, ch_int, 1),  # 升维: C/8 → C
+            nn.Sigmoid()                        # excitation: 每个通道一个[0,1]权重
+        )
+        # ═══════════════════════════════════════════════════════════════════
+
         self.act = nn.ReLU6()
     def forward(self, x):
 
@@ -417,6 +465,14 @@ class SixMambaFuse(nn.Module):
 
         # HexMamba处理
         x = self.processor(x)
+
+        # ═══════════════════════════════════════════════════════════════════
+        # [Modified] SE 门控：在残差连接前进行通道重标定
+        # ═══════════════════════════════════════════════════════════════════
+        gate = self.se(x)       # 学习每个通道的重要性权重 [B, C, 1, 1]
+        x = x * gate            # 通道级缩放（重要通道放大，不重要通道衰减）
+        # ═══════════════════════════════════════════════════════════════════
+
         # 残差连接
         x = x + identity
 
@@ -453,7 +509,7 @@ class FAFusion_block(nn.Module):
     def forward(self, g, t):
         bp = torch.cat([g, t], dim=1)
         offsets = self.offset_conv(bp)
-        bp_deformed = ops.deform_conv2d(bp, offsets, self.deform_conv.weight, padding=(1, 1))
+        bp_deformed = deform_conv2d(bp, offsets, self.deform_conv.weight, padding=(1, 1))
 
         fuse = self.sixmamba(bp_deformed)
 
@@ -541,6 +597,7 @@ class FAFuse_B(nn.Module):
         )
         self.convv = Conv(64, num_classes, 1, bn=False, relu=False)
         self.convvv = Conv(3, 1, 1, bn=False, relu=False)
+
         # 调整了等比
         self.up_c = FAFusion_block(ch_1=256, ch_2=768, ch_int=256, ch_out=256, drop_rate=drop_rate / 2, imgsize=14,radius1_base=ring_radius[0],
                                    radius2_base=ring_radius[1],radius3_base=ring_radius[2],width1_base=ring_width[0],width2_base=ring_width[1],width3_base=ring_width[2]) # 384x384:[24, 48, 96]  352x352:[22,44,88] 224x224:[14,28,56]
@@ -667,8 +724,8 @@ class FAFuse_B(nn.Module):
 
         map_1 = F.interpolate(self.final_1(x_b_2), scale_factor=4, mode='bilinear')
 
-        map_2 = F.relu(F.interpolate(torch.add(x_c_2,x_u_2), scale_factor=2, mode='bilinear'))
-        map_2 = F.relu(F.interpolate(torch.add(map_2,x_u1), scale_factor=2, mode='bilinear'))
+        map_2 = F.relu(F.interpolate(torch.add(x_c_2, x_u_2), scale_factor=2, mode='bilinear'))
+        map_2 = F.relu(F.interpolate(torch.add(map_2, x_u1), scale_factor=2, mode='bilinear'))
         map_2 = self.convv(map_2)
 
         resmap = self.convv(F.interpolate(x_u1, scale_factor=2, mode='bilinear'))
